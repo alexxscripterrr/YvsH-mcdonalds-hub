@@ -1,0 +1,311 @@
+local Rayfield = loadstring(game:HttpGet('https://raw.githubusercontent.com/shlexware/Rayfield/main/source'))()
+
+-- Services
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local LocalPlayer = Players.LocalPlayer
+
+-- Configuration Variables
+local infiniteJumpEnabled = false
+local currentWalkSpeed = 16
+local currentJumpPower = 50
+local espEnabled = false
+local espObjects = {} 
+
+-- // Invisibility Variables \\
+local invisibilityEnabled = false
+local fakeCharacter = nil
+local invisibilityConnection = nil
+
+-- // Hitbox Variables \\
+local hitboxEnabled = false
+local hitboxSize = 5
+local hitboxConnection = nil
+local originalHitboxSizes = {} -- Store original sizes to reset later
+
+-- Helper Function: Get Player Role & Color
+local function getPlayerRole(player)
+    local character = player.Character
+    if not character then return "Unknown", Color3.fromRGB(255, 255, 255) end
+
+    local isPerished = player:FindFirstChild("Perished") or character:FindFirstChild("Perished")
+    if isPerished then
+        return "PERISHED", Color3.fromRGB(128, 128, 128)
+    end
+
+    local roleValue = character:FindFirstChild("Role") or character:FindFirstChild("MonsterName")
+    
+    if player.Name == "Homer" or (roleValue and roleValue.Value == "Homer") then
+        return "HOMER", Color3.fromRGB(255, 0, 0)
+    end
+    
+    if player.Name == "Bart" or (roleValue and roleValue.Value == "Bart") then
+        return "BART", Color3.fromRGB(255, 255, 0)
+    end
+
+    if player ~= LocalPlayer then
+        return "Survivor", Color3.fromRGB(0, 255, 0)
+    end
+
+    return "Player", Color3.fromRGB(255, 255, 255)
+end
+
+-- // Movement Logic // --
+RunService.RenderStepped:Connect(function()
+    local character = LocalPlayer.Character
+    if character then
+        local humanoid = character:FindFirstChild("Humanoid")
+        if humanoid then
+            if currentWalkSpeed ~= 16 then humanoid.WalkSpeed = currentWalkSpeed end
+            if currentJumpPower ~= 50 then humanoid.JumpPower = currentJumpPower end
+        end
+    end
+end)
+
+UserInputService.JumpRequest:Connect(function()
+    if infiniteJumpEnabled then
+        local character = LocalPlayer.Character
+        if character then
+            local humanoid = character:FindFirstChild("Humanoid")
+            if humanoid then humanoid:ChangeState("Jumping") end
+        end
+    end
+end)
+
+-- // ESP Logic // --
+local function createESP(player)
+    if player == LocalPlayer then return end
+    
+    local function onCharacterAdded(character)
+        if espObjects[player] then
+            for _, obj in pairs(espObjects[player]) do if obj and obj.Parent then obj:Destroy() end end
+        end
+        espObjects[player] = {}
+
+        local hrp = character:WaitForChild("HumanoidRootPart", 2)
+        if not hrp then return end
+
+        local highlight = Instance.new("Highlight")
+        highlight.Name = "ESP_Highlight"
+        highlight.FillTransparency = 0.5
+        highlight.OutlineTransparency = 0
+        highlight.Adornee = character
+        highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+        highlight.Parent = character
+        table.insert(espObjects[player], highlight)
+
+        local billboard = Instance.new("BillboardGui")
+        billboard.Name = "ESP_Tag"
+        billboard.Adornee = hrp
+        billboard.Size = UDim2.new(0, 100, 0, 50)
+        billboard.StudsOffset = Vector3.new(0, 3, 0)
+        billboard.AlwaysOnTop = true
+        billboard.Parent = game.CoreGui
+        
+        local tagLabel = Instance.new("TextLabel")
+        tagLabel.Size = UDim2.new(1, 0, 1, 0)
+        tagLabel.BackgroundTransparency = 1
+        tagLabel.TextStrokeTransparency = 0
+        tagLabel.TextScaled = true
+        tagLabel.Parent = billboard
+        table.insert(espObjects[player], billboard)
+
+        spawn(function()
+            while espEnabled and character and character.Parent do
+                local role, color = getPlayerRole(player)
+                if highlight then highlight.FillColor = color end
+                if tagLabel then 
+                    tagLabel.Text = player.Name .. "\n[" .. role .. "]"
+                    tagLabel.TextColor3 = color
+                end
+                RunService.RenderStepped:Wait()
+            end
+            if espObjects[player] then
+                for _, obj in pairs(espObjects[player]) do if obj and obj.Parent then obj:Destroy() end end
+                espObjects[player] = nil
+            end
+        end)
+    end
+
+    if player.Character then onCharacterAdded(player.Character) end
+    player.CharacterAdded:Connect(onCharacterAdded)
+end
+
+local function clearESP()
+    for player, objects in pairs(espObjects) do
+        for _, obj in pairs(objects) do if obj and obj.Parent then obj:Destroy() end end
+    end
+    espObjects = {}
+end
+
+-- // Invisibility Logic (Fake Character) // --
+local function enableInvisibility()
+    local character = LocalPlayer.Character
+    if not character then return end
+    
+    local hrp = character:FindFirstChild("HumanoidRootPart")
+    local humanoid = character:FindFirstChild("Humanoid")
+    if not hrp or not humanoid then return end
+
+    fakeCharacter = character:Clone()
+    fakeCharacter.Name = "FakeCharacter_Visual"
+    fakeCharacter.Parent = workspace
+    
+    for _, obj in pairs(fakeCharacter:GetDescendants()) do
+        if obj:IsA("Script") or obj:IsA("LocalScript") then obj:Destroy() end
+    end
+
+    hrp.CFrame = hrp.CFrame + Vector3.new(0, 1000, 0) 
+    workspace.CurrentCamera.CameraSubject = fakeCharacter:FindFirstChild("Humanoid")
+
+    local offset = Vector3.new(0, -1000, 0)
+    
+    invisibilityConnection = RunService.RenderStepped:Connect(function()
+        if not invisibilityEnabled then return end
+        
+        local targetPos = hrp.CFrame + offset
+        
+        if fakeCharacter and fakeCharacter:FindFirstChild("HumanoidRootPart") then
+            fakeCharacter.HumanoidRootPart.CFrame = targetPos
+        end
+        
+        if hrp.Position.Y < 900 then
+            hrp.CFrame = CFrame.new(hrp.Position.X, 1000, hrp.Position.Z)
+        end
+    end)
+end
+
+local function disableInvisibility()
+    if invisibilityConnection then
+        invisibilityConnection:Disconnect()
+        invisibilityConnection = nil
+    end
+    
+    if fakeCharacter then
+        local realChar = LocalPlayer.Character
+        if realChar and realChar:FindFirstChild("HumanoidRootPart") and fakeCharacter:FindFirstChild("HumanoidRootPart") then
+            realChar.HumanoidRootPart.CFrame = fakeCharacter.HumanoidRootPart.CFrame
+        end
+        
+        fakeCharacter:Destroy()
+        fakeCharacter = nil
+    end
+
+    if LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("Humanoid") then
+        workspace.CurrentCamera.CameraSubject = LocalPlayer.Character.Humanoid
+    end
+end
+
+-- // Hitbox Logic // --
+local function enableHitbox()
+    -- Loop to constantly apply hitbox size (anti-reset)
+    hitboxConnection = RunService.RenderStepped:Connect(function()
+        for _, player in pairs(Players:GetPlayers()) do
+            if player ~= LocalPlayer and player.Character then
+                local hrp = player.Character:FindFirstChild("HumanoidRootPart")
+                if hrp then
+                    -- Set size
+                    hrp.Size = Vector3.new(hitboxSize, hitboxSize, hitboxSize)
+                    -- Make invisible
+                    hrp.Transparency = 1 
+                    -- Prevent physics glitches
+                    hrp.Massless = true 
+                    hrp.CanCollide = false 
+                    -- Optional: Set color just in case transparency fails (invisible player)
+                    hrp.BrickColor = BrickColor.new("Invisible") 
+                end
+            end
+        end
+    end)
+end
+
+local function disableHitbox()
+    if hitboxConnection then
+        hitboxConnection:Disconnect()
+        hitboxConnection = nil
+    end
+    -- Note: Does not reset player sizes back to normal because that requires 
+    -- knowing the exact default size for that specific game character.
+    -- Players will respawn with normal sizes naturally.
+end
+
+-- // UI Setup // --
+local Window = Rayfield:CreateWindow({
+    Name = "McDonalds Hub YvsH",
+    LoadingTitle = "Loading Hub...",
+    LoadingSubtitle = "by You",
+    ConfigurationSaving = { Enabled = false },
+    Discord = nil,
+    KeySystem = false,
+})
+
+local MainTab = Window:CreateTab("Main", 4483362458)
+
+-- Movement Section
+local MovementSection = MainTab:CreateSection("Movement")
+MainTab:CreateSlider({ Name = "WalkSpeed", Range = {16, 200}, Increment = 1, Suffix = "Speed", CurrentValue = 16, Flag = "SliderWalkSpeed", Callback = function(Value) currentWalkSpeed = Value end })
+MainTab:CreateSlider({ Name = "JumpPower", Range = {50, 300}, Increment = 1, Suffix = "Power", CurrentValue = 50, Flag = "SliderJumpPower", Callback = function(Value) currentJumpPower = Value end })
+MainTab:CreateToggle({ Name = "Infinite Jump", CurrentValue = false, Flag = "ToggleInfiniteJump", Callback = function(Value) infiniteJumpEnabled = Value end })
+
+-- Visuals Section
+local VisualSection = MainTab:CreateSection("Visuals")
+MainTab:CreateToggle({ Name = "Enable ESP", CurrentValue = false, Flag = "ToggleESP", Callback = function(Value)
+    espEnabled = Value
+    if espEnabled then
+        for _, player in pairs(Players:GetPlayers()) do createESP(player) end
+    else
+        clearESP()
+    end
+end})
+
+-- Exploits Tab
+local ExploitTab = Window:CreateTab("Exploits", 4483362458)
+local ExploitSection = ExploitTab:CreateSection("Character Manipulation")
+
+ExploitTab:CreateToggle({
+    Name = "Enable Invisibility (Fake Character)",
+    CurrentValue = false,
+    Flag = "ToggleInvis",
+    Callback = function(Value)
+        invisibilityEnabled = Value
+        if Value then
+            enableInvisibility()
+        else
+            disableInvisibility()
+        end
+    end,
+})
+
+local HitboxSection = ExploitTab:CreateSection("Combat")
+
+ExploitTab:CreateToggle({
+    Name = "Enable Hitbox Expander",
+    CurrentValue = false,
+    Flag = "ToggleHitbox",
+    Callback = function(Value)
+        hitboxEnabled = Value
+        if Value then
+            enableHitbox()
+        else
+            disableHitbox()
+        end
+    end,
+})
+
+ExploitTab:CreateSlider({
+    Name = "Hitbox Size",
+    Range = {1, 1000},
+    Increment = 10,
+    Suffix = "Studs",
+    CurrentValue = 20,
+    Flag = "SliderHitbox",
+    Callback = function(Value)
+        hitboxSize = Value
+    end,
+})
+
+-- Listeners
+Players.PlayerAdded:Connect(function(player)
+    if espEnabled then createESP(player) end
+end)
